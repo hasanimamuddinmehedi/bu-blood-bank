@@ -1,0 +1,13 @@
+project_id = "bu-blood-bank"
+
+[db.migrations]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/auth/callback"]
+
+[auth.email]
+enabled = true
+enable_confirmations = true

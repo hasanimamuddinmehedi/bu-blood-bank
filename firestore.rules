@@ -1,0 +1,306 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function appCheckValid() {
+      return request.app_check != null
+        && request.app_check.token.app_id == '1:1098748955862:web:1883742df83247dd87cd77';
+    }
+
+    function signedIn() {
+      return appCheckValid() && request.auth != null;
+    }
+
+    function verified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserProfile(uid) {
+      return exists(userPath(uid));
+    }
+
+    function isApprovedMember() {
+      return verified()
+        && hasUserProfile(request.auth.uid)
+        && get(userPath(request.auth.uid)).data.membershipStatus == 'approved';
+    }
+
+    function isAdmin() {
+      return isSuperAdmin()
+        || (
+          verified()
+          && hasUserProfile(request.auth.uid)
+          && get(userPath(request.auth.uid)).data.role == 'admin'
+          && get(userPath(request.auth.uid)).data.membershipStatus == 'approved'
+        );
+    }
+
+    function isSuperAdmin() {
+      return verified()
+        && hasUserProfile(request.auth.uid)
+        && get(userPath(request.auth.uid)).data.role == 'super_admin'
+        && get(userPath(request.auth.uid)).data.membershipStatus == 'approved';
+    }
+
+    function isModerator() {
+      return isApprovedMember()
+        && get(userPath(request.auth.uid)).data.role == 'moderator';
+    }
+
+    function isEligibleCommunityMember() {
+      return verified()
+        && hasUserProfile(request.auth.uid)
+        && get(userPath(request.auth.uid)).data.membershipStatus == 'approved';
+    }
+
+    function isApprovedNotificationOwner(uid) {
+      return verified()
+        && hasUserProfile(request.auth.uid)
+        && get(userPath(request.auth.uid)).data.membershipStatus == 'approved'
+        && request.auth.uid == uid;
+    }
+
+    function isCommunityAdmin() {
+      return isEligibleCommunityMember()
+        && get(userPath(request.auth.uid)).data.role in ['admin', 'super_admin'];
+    }
+
+    function requestPath(requestId) {
+      return /databases/$(database)/documents/bloodRequests/$(requestId);
+    }
+
+    function ownsRequest(requestId) {
+      return signedIn()
+        && exists(requestPath(requestId))
+        && get(requestPath(requestId)).data.requesterId == request.auth.uid;
+    }
+
+    function assignedModerator(requestId) {
+      let assignmentPath = /databases/$(database)/documents/moderatorAssignments/$(requestId + '_' + request.auth.uid);
+      return isModerator()
+        && exists(assignmentPath)
+        && get(assignmentPath).data.moderatorId == request.auth.uid;
+    }
+
+    function canCoordinate(requestId) {
+      return isAdmin() || ownsRequest(requestId) || assignedModerator(requestId);
+    }
+
+    match /users/{uid} {
+      allow get: if verified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, delete: if false;
+      allow update: if verified()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['fullName', 'phone', 'bio', 'updatedAt'])
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 2
+        && request.resource.data.fullName.size() <= 120
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 5
+        && request.resource.data.phone.size() <= 32
+        && (
+          request.resource.data.get('bio', null) == null
+          || (
+            request.resource.data.bio is string
+            && request.resource.data.bio.size() <= 1000
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['updatedAt'])
+          || request.resource.data.updatedAt is timestamp
+        );
+    }
+
+    match /donorProfiles/{uid} {
+      allow get: if verified()
+        && (
+          (request.auth.uid == uid && isApprovedMember())
+          || isAdmin()
+        );
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /donationRecords/{donationId} {
+      allow get, list: if isAdmin()
+        || (
+          isApprovedMember()
+          && resource.data.userId == request.auth.uid
+        );
+      allow create, update, delete: if false;
+    }
+
+    match /donorAvailabilityHistory/{historyId} {
+      allow get, list: if isApprovedMember()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    match /donationGallery/{galleryId} {
+      allow get, list: if isApprovedMember()
+        && (
+          resource.data.userId == request.auth.uid
+          || (
+            resource.data.isPublic == true
+            && hasUserProfile(resource.data.userId)
+            && get(userPath(resource.data.userId)).data.membershipStatus == 'approved'
+            && exists(/databases/$(database)/documents/donorProfiles/$(resource.data.userId))
+            && get(/databases/$(database)/documents/donorProfiles/$(resource.data.userId)).data.availabilityStatus != 'hidden'
+          )
+        );
+      allow create, update, delete: if false;
+    }
+
+    match /bloodRequests/{requestId} {
+      allow get, list: if isApprovedMember()
+        && (
+          resource.data.requesterId == request.auth.uid
+          || isAdmin()
+          || assignedModerator(requestId)
+          || (
+            resource.data.status in ['finding_donors', 'donors_contacted']
+            && resource.data.neededBy > request.time
+          )
+        );
+      allow create, update, delete: if false;
+    }
+
+    match /bloodRequestPrivateDetails/{requestId} {
+      allow get: if isApprovedMember() && canCoordinate(requestId);
+      allow list, create, update, delete: if false;
+    }
+
+    match /moderatorAssignments/{assignmentId} {
+      allow get, list: if isApprovedMember()
+        && (
+          (isModerator() && resource.data.moderatorId == request.auth.uid)
+          || isAdmin()
+        );
+      allow create, update, delete: if false;
+    }
+
+    match /bloodRequestMatches/{matchId} {
+      allow get, list: if isApprovedMember()
+        && (
+          resource.data.donorId == request.auth.uid
+          || canCoordinate(resource.data.requestId)
+        );
+      allow create, update, delete: if false;
+    }
+
+    match /donorResponses/{responseId} {
+      allow get, list: if isApprovedMember()
+        && (
+          resource.data.donorId == request.auth.uid
+          || canCoordinate(resource.data.requestId)
+        );
+      allow create, update, delete: if false;
+    }
+
+    match /communityPosts/{postId} {
+      allow get, list: if isEligibleCommunityMember()
+        && (
+          resource.data.status == 'approved'
+          || resource.data.authorId == request.auth.uid
+          || isCommunityAdmin()
+        );
+      allow create, update, delete: if false;
+    }
+
+    match /communityPostReviews/{postId} {
+      allow get: if isEligibleCommunityMember()
+        && (
+          resource.data.authorId == request.auth.uid
+          || isCommunityAdmin()
+        );
+      allow list, create, update, delete: if false;
+    }
+
+    match /campaigns/{campaignId} {
+      allow get, list: if isApprovedMember()
+        && (resource.data.status == 'approved' || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    match /notifications/{uid}/items/{notificationId} {
+      allow get, list: if isApprovedNotificationOwner(uid);
+      allow create, delete: if false;
+      allow update: if isApprovedNotificationOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['isRead', 'isDismissed', 'readAt'])
+        && request.resource.data.isRead is bool
+        && request.resource.data.isDismissed is bool
+        && (
+          (!request.resource.data.isRead
+            && request.resource.data.get('readAt', null) == null)
+          || (
+            request.resource.data.isRead
+            && request.resource.data.readAt is timestamp
+          )
+        )
+        && (
+          resource.data.type != 'membership'
+          && resource.data.type != 'system'
+          || request.resource.data.isDismissed == false
+        );
+    }
+
+    match /notificationPreferences/{uid} {
+      allow get: if isApprovedNotificationOwner(uid);
+      allow list: if false;
+      allow create: if isApprovedNotificationOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          'locale',
+          'inAppEnabled',
+          'emailEnabled',
+          'bloodRequestEnabled',
+          'donationEnabled',
+          'communityEnabled',
+          'updatedAt'
+        ])
+        && request.resource.data.locale in ['en', 'bn']
+        && request.resource.data.inAppEnabled is bool
+        && request.resource.data.emailEnabled is bool
+        && request.resource.data.bloodRequestEnabled is bool
+        && request.resource.data.donationEnabled is bool
+        && request.resource.data.communityEnabled is bool;
+      allow update: if isApprovedNotificationOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'locale',
+          'inAppEnabled',
+          'emailEnabled',
+          'bloodRequestEnabled',
+          'donationEnabled',
+          'communityEnabled',
+          'updatedAt'
+        ])
+        && request.resource.data.locale in ['en', 'bn']
+        && request.resource.data.inAppEnabled is bool
+        && request.resource.data.emailEnabled is bool
+        && request.resource.data.bloodRequestEnabled is bool
+        && request.resource.data.donationEnabled is bool
+        && request.resource.data.communityEnabled is bool;
+      allow delete: if false;
+    }
+
+    match /notificationEmailOutbox/{outboxId} {
+      allow read, write: if false;
+    }
+
+    match /auditLogs/{auditId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /systemSettings/{settingId} {
+      allow get: if isSuperAdmin();
+      allow list, create, update, delete: if false;
+    }
+  }
+}

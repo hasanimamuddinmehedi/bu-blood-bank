@@ -1,0 +1,131 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function appCheckValid() {
+      return request.app_check != null
+        && request.app_check.token.app_id == '1:1098748955862:web:1883742df83247dd87cd77';
+    }
+
+    function signedIn() {
+      return appCheckValid() && request.auth != null;
+    }
+
+    function verified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
+    function hasUserProfile(uid) {
+      return firestore.exists(/databases/(default)/documents/users/$(uid));
+    }
+
+    function hasApprovedUserProfile(uid) {
+      return hasUserProfile(uid)
+        && firestore.get(/databases/(default)/documents/users/$(uid)).data.membershipStatus == 'approved';
+    }
+
+    function isApprovedMember() {
+      return verified()
+        && hasUserProfile(request.auth.uid)
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.membershipStatus == 'approved';
+    }
+
+    function isSuperAdmin() {
+      return verified()
+        && hasUserProfile(request.auth.uid)
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'super_admin'
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.membershipStatus == 'approved';
+    }
+
+    function isAdmin() {
+      return isSuperAdmin()
+        || (
+          verified()
+          && hasUserProfile(request.auth.uid)
+          && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin'
+          && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.membershipStatus == 'approved'
+        );
+    }
+
+    function isImage(maxBytes) {
+      return request.resource != null
+        && request.resource.size <= maxBytes
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function hasImageExtension(fileName) {
+      return fileName.matches('.*\\.(jpg|jpeg|png|webp)');
+    }
+
+    function hasSharedGalleryRecord(uid, fileName) {
+      return resource != null
+        && resource.metadata.keys().hasAll(['galleryId', 'ownerUid', 'shareConsent'])
+        && resource.metadata.ownerUid == uid
+        && resource.metadata.shareConsent == 'true'
+        && firestore.exists(/databases/(default)/documents/donationGallery/$(resource.metadata.galleryId))
+        && firestore.get(/databases/(default)/documents/donationGallery/$(resource.metadata.galleryId)).data.userId == uid
+        && firestore.get(/databases/(default)/documents/donationGallery/$(resource.metadata.galleryId)).data.storagePath == uid + '/' + fileName
+        && firestore.get(/databases/(default)/documents/donationGallery/$(resource.metadata.galleryId)).data.isPublic == true
+        && firestore.get(/databases/(default)/documents/donationGallery/$(resource.metadata.galleryId)).data.shareConsent == true;
+    }
+
+    function visibleGalleryOwner(uid) {
+      return hasApprovedUserProfile(uid)
+        && firestore.exists(/databases/(default)/documents/donorProfiles/$(uid))
+        && firestore.get(/databases/(default)/documents/donorProfiles/$(uid)).data.availabilityStatus != 'hidden';
+    }
+
+    match /donation-proofs/{uid}/{fileName} {
+      allow read: if isAdmin()
+        || (isApprovedMember() && request.auth.uid == uid);
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && isApprovedMember()
+        && resource == null
+        && isImage(5 * 1024 * 1024)
+        && hasImageExtension(fileName);
+      allow update, delete: if false;
+    }
+
+    match /profile-avatars/{uid}/{fileName} {
+      allow read: if isAdmin()
+        || (isApprovedMember() && hasApprovedUserProfile(uid));
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && isApprovedMember()
+        && isImage(3 * 1024 * 1024)
+        && hasImageExtension(fileName);
+      allow update: if signedIn()
+        && request.auth.uid == uid
+        && isApprovedMember()
+        && isImage(3 * 1024 * 1024)
+        && hasImageExtension(fileName);
+      allow delete: if signedIn()
+        && request.auth.uid == uid
+        && isApprovedMember();
+    }
+
+    match /donation-gallery/{uid}/{fileName} {
+      allow read: if isApprovedMember()
+        && hasSharedGalleryRecord(uid, fileName)
+        && (request.auth.uid == uid || visibleGalleryOwner(uid));
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && isApprovedMember()
+        && isImage(5 * 1024 * 1024)
+        && hasImageExtension(fileName)
+        && request.resource.metadata.keys().hasAny(['shareConsent'])
+        && request.resource.metadata.shareConsent == 'true'
+        && request.resource.metadata.keys().hasAll(['galleryId', 'ownerUid'])
+        && request.resource.metadata.ownerUid == uid
+        && (
+          fileName == request.resource.metadata.galleryId + '.jpg'
+          || fileName == request.resource.metadata.galleryId + '.png'
+          || fileName == request.resource.metadata.galleryId + '.webp'
+        );
+      allow update: if false;
+      allow delete: if false;
+    }
+
+  }
+}

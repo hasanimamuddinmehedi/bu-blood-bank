@@ -1,0 +1,22 @@
+[
+  {
+    "supabaseUid": "synthetic-student-001",
+    "firestoreUid": "synthetic-student-001",
+    "profile": {
+      "email": "student-001@example.invalid",
+      "fullName": "Synthetic Staging Student",
+      "phone": "+8801700000000",
+      "studentId": "SYN-001",
+      "department": "Computer Science",
+      "program": "BSc",
+      "batch": "Synthetic Batch",
+      "semester": "Synthetic Semester",
+      "memberType": "student",
+      "avatarPath": null,
+      "bio": "Synthetic test account only.",
+      "role": "member",
+      "membershipStatus": "pending",
+      "emailVerified": false
+    }
+  }
+]
